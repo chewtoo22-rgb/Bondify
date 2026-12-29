@@ -15,7 +15,7 @@ func TestDiagnosticsEndpointGETOnlyAndJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer srv.Close()
+	defer func() { _ = srv.Close() }()
 	go func() { _ = srv.Serve() }()
 	time.Sleep(10 * time.Millisecond)
 
@@ -23,7 +23,7 @@ func TestDiagnosticsEndpointGETOnlyAndJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status=%d", resp.StatusCode)
 	}
@@ -43,7 +43,7 @@ func TestDiagnosticsEndpointGETOnlyAndJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	denied.Body.Close()
+	_ = denied.Body.Close()
 	if denied.StatusCode != http.StatusMethodNotAllowed {
 		t.Fatalf("post status=%d", denied.StatusCode)
 	}
@@ -54,7 +54,7 @@ func TestHealthEndpointGETOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer srv.Close()
+	defer func() { _ = srv.Close() }()
 	go func() { _ = srv.Serve() }()
 	time.Sleep(10 * time.Millisecond)
 
@@ -63,7 +63,7 @@ func TestHealthEndpointGETOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	body, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || string(body) != "ok" {
 		t.Fatalf("health=%d %q", resp.StatusCode, body)
 	}
