@@ -1,6 +1,6 @@
 # Bondify Project Status
 
-Last updated: 2026-08-21
+Last updated: 2026-12-29
 
 This file is the current engineering handoff for Bondify. The repository, CI results, release artifacts, and real-device test evidence are authoritative; chat transcripts and historical development branches are not.
 
@@ -42,6 +42,17 @@ Automated acceptance now covers:
 
 The dedicated Phase 8 PairBond workflow, full CI workflow, and Android APK workflow were green before merge of PR #11.
 
+## Road to 0.1.0-alpha
+
+The first tagged prerelease is described in `CHANGELOG.md`. Before tagging `v0.1.0-alpha`:
+
+1. Make `main` the default branch (it is still `Maine`, which lacks most of this work).
+2. Merge the security-scan fix (Go 1.26, x/net v0.64) so `govulncheck` is green on `main`.
+3. Merge the open drafts ported from `Maine` and the remaining clean test/QA drafts, then close superseded ones
+   (the relay handshake fix for issue #84 is already on `main`).
+4. Confirm every CI gate in `RELEASE_READINESS.md` is green on the release commit, then push the tag;
+   `release.yml` builds and checksums the artifacts as a prerelease.
+
 ## Highest-priority remaining work
 
 ### P0 — real-device validation
@@ -54,7 +65,7 @@ The dedicated Phase 8 PairBond workflow, full CI workflow, and Android APK workf
 
 ### P0 — security/release hardening
 
-- Move Android client private-key storage to Android Keystore-backed protection before public stable release.
+- Android client identity is Keystore-backed (validated before tunnel use, migrated from the legacy store); confirm the upgrade path on a real device before release.
 - Perform an external protocol/crypto/data-plane security review; do not claim independent audit before one occurs.
 - Sign Windows and Android release artifacts when a release identity is available.
 - Define a key-rotation/revocation story for long-lived client identities.
@@ -73,7 +84,7 @@ The dedicated Phase 8 PairBond workflow, full CI workflow, and Android APK workf
 - PairBond host/peer UI with explicit trust/revoke state and clear path contribution metrics.
 - First-run setup that can validate relay reachability, tunnel permissions, and available uplinks before connecting.
 - Exportable diagnostic bundle with secrets redacted.
-- Stable semantic versioning and changelog/release notes discipline.
+- Stable semantic versioning and changelog discipline: `CHANGELOG.md` starts at 0.1.0-alpha.
 
 ## Engineering rules
 
