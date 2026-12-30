@@ -77,6 +77,20 @@ print('[phase4] iperf3 error:', e)" "$1" >&2 || true
 	cat "$2" >&2 2>/dev/null || true
 }
 
+# iperf_intervals JSON: on a loss-threshold failure, print the receiver's per-second loss
+# (from --get-server-output) so CI logs show whether the loss was spread out or one burst.
+iperf_intervals() {
+	python3 -c "import json,sys
+d=json.load(open(sys.argv[1]))
+so=d.get('server_output_json') or {}
+for it in so.get('intervals', []):
+    x=it['sum']
+    print('[phase4]   receiver %5.1f-%5.1fs lost %d/%d (%.2f%%)' % (x['start'], x['end'], x.get('lost_packets',0), x.get('packets',0), x.get('lost_percent',0.0)))
+for line in (d.get('server_output_text') or '').splitlines():
+    if '%)' in line: print('[phase4]   receiver', line.strip())
+if not so and not d.get('server_output_text'): print('[phase4]   no server output in iperf3 JSON')" "$1" >&2 || true
+}
+
 cleanup() {
 	kill "${RELAY_PID:-}" "${CLIENT_PID:-}" "${IPERF_PID:-}" "${WARM_PID:-}" 2>/dev/null || true
 	sleep 1
@@ -169,7 +183,7 @@ IPERF_PID=$!
 wait_listen bondify-relay 5700 || true
 
 log "sub-gate A: running the measured non-saturating UDP flow through the lossy path"
-if timeout 20 ip netns exec bondify-client iperf3 -c 10.77.0.1 -p 5700 -u -b 20M -t 8 -J \
+if timeout 20 ip netns exec bondify-client iperf3 -c 10.77.0.1 -p 5700 -u -b 20M -t 8 -J --get-server-output \
 	>"$ARTIFACTS/iperf-a.json" 2>"$ARTIFACTS/iperf-a.err"; then
 	GOODPUT_LOSS=$(python3 -c "import json;d=json.load(open('$ARTIFACTS/iperf-a.json'));print(d['end']['sum']['lost_percent'])")
 	log "sub-gate A: application-visible (post-FEC) loss = ${GOODPUT_LOSS}%"
@@ -177,7 +191,7 @@ if timeout 20 ip netns exec bondify-client iperf3 -c 10.77.0.1 -p 5700 -u -b 20M
 import sys
 loss = $GOODPUT_LOSS
 sys.exit(0 if loss < 1.0 else 1)
-" && log "PASS: sub-gate A (${GOODPUT_LOSS}% < 1%)" || fail "sub-gate A: goodput loss ${GOODPUT_LOSS}% >= 1%"
+" && log "PASS: sub-gate A (${GOODPUT_LOSS}% < 1%)" || { fail "sub-gate A: goodput loss ${GOODPUT_LOSS}% >= 1%"; iperf_intervals "$ARTIFACTS/iperf-a.json"; }
 else
 	fail "sub-gate A: iperf3 UDP flow through the tunnel did not complete"
 	iperf_error "$ARTIFACTS/iperf-a.json" "$ARTIFACTS/iperf-a.err"
@@ -231,7 +245,7 @@ IPERF_PID=$!
 wait_listen bondify-relay 5702 || true
 
 log "sub-gate B: running measured UDP flow with FEC disabled"
-if timeout 20 ip netns exec bondify-client iperf3 -c 10.77.0.1 -p 5702 -u -b 20M -t 8 -J \
+if timeout 20 ip netns exec bondify-client iperf3 -c 10.77.0.1 -p 5702 -u -b 20M -t 8 -J --get-server-output \
 	>"$ARTIFACTS/iperf-ack.json" 2>"$ARTIFACTS/iperf-ack.err"; then
 	ACK_LOSS=$(python3 -c "import json;d=json.load(open('$ARTIFACTS/iperf-ack.json'));print(d['end']['sum']['lost_percent'])")
 	log "sub-gate B: application-visible (post-retransmission) loss = ${ACK_LOSS}%"
@@ -239,7 +253,7 @@ if timeout 20 ip netns exec bondify-client iperf3 -c 10.77.0.1 -p 5702 -u -b 20M
 import sys
 loss = $ACK_LOSS
 sys.exit(0 if loss < 1.0 else 1)
-" && log "PASS: sub-gate B (${ACK_LOSS}% < 1%)" || fail "sub-gate B: goodput loss ${ACK_LOSS}% >= 1%"
+" && log "PASS: sub-gate B (${ACK_LOSS}% < 1%)" || { fail "sub-gate B: goodput loss ${ACK_LOSS}% >= 1%"; iperf_intervals "$ARTIFACTS/iperf-ack.json"; }
 else
 	fail "sub-gate B: iperf3 UDP flow through the tunnel did not complete"
 	iperf_error "$ARTIFACTS/iperf-ack.json" "$ARTIFACTS/iperf-ack.err"
