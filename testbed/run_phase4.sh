@@ -51,8 +51,34 @@ ARTIFACTS=$(mktemp -d)
 log() { echo "[phase4] $*" >&2; }
 fail() { echo "[phase4] FAIL: $*" >&2; FAIL=1; }
 
+# wait_listen NETNS PORT: wait (bounded, ~5s) until a TCP listener is bound on PORT inside
+# NETNS, so a client never races an iperf3 server that has not called listen() yet.
+wait_listen() {
+	local ns=$1 port=$2 i
+	for i in $(seq 1 50); do
+		if ip netns exec "$ns" ss -Hltn "sport = :$port" 2>/dev/null | grep -q .; then
+			return 0
+		fi
+		sleep 0.1
+	done
+	log "WARNING: no listener on port $port in $ns after 5s"
+	return 1
+}
+
+# iperf_error JSON ERR: print why an iperf3 -J run failed. With -J, iperf3 writes its error
+# into the JSON "error" field, not stderr, so printing stderr alone shows nothing.
+iperf_error() {
+	python3 -c "import json,sys
+try:
+    e=json.load(open(sys.argv[1])).get('error')
+except Exception as x:
+    e='no parseable JSON (%s)' % x
+print('[phase4] iperf3 error:', e)" "$1" >&2 || true
+	cat "$2" >&2 2>/dev/null || true
+}
+
 cleanup() {
-	kill "${RELAY_PID:-}" "${CLIENT_PID:-}" "${IPERF_PID:-}" 2>/dev/null || true
+	kill "${RELAY_PID:-}" "${CLIENT_PID:-}" "${IPERF_PID:-}" "${WARM_PID:-}" 2>/dev/null || true
 	sleep 1
 	bash "$SINGLE_TOPO" down 2>/dev/null || true
 	bash "$TWO_TOPO" down 2>/dev/null || true
@@ -111,12 +137,36 @@ log "injecting 5% real random loss on the relay's inbound UDP from the client (s
 ip netns exec bondify-relay iptables -A INPUT -i v-rel-wan -p udp --dport 51820 \
 	-m statistic --mode random --probability 0.05 -j DROP
 
-ip netns exec bondify-relay iperf3 -s -B 10.77.0.1 -p 5700 >"$ARTIFACTS/iperf-server.log" 2>&1 &
-IPERF_PID=$!
-sleep 1
+# The warm-up and the measured flow use SEPARATE iperf3 servers on separate ports. They used
+# to share one server on 5700, back to back, and that raced: the warm-up client exits as soon
+# as it has the results, but the server finishes its own teardown (reading IPERF_DONE over the
+# lossy tunnel, closing and reopening its listener) a moment later. A measured client that
+# connects inside that window gets "the server is busy running a test" or, if its SYN landed
+# in the old listener's backlog, "Connection reset by peer" ~20 ms in -- the flaky "did not
+# complete" failure. The warm-up server is one-off (-1) and must have exited before the
+# measured flow starts; the measured server is fresh and has served nothing.
+ip netns exec bondify-relay iperf3 -s -1 -B 10.77.0.1 -p 5704 >"$ARTIFACTS/iperf-server-warm.log" 2>&1 &
+WARM_PID=$!
+wait_listen bondify-relay 5704 || true
 
 log "sub-gate A: warm-up flow so the adaptive loss estimate converges before measuring (EWMA alpha=0.2 takes several probe intervals to reach steady state from a cold session -- judging FEC from packet 1 would conflate adaptation lag with recovery efficacy, the same reason nobody benchmarks TCP congestion control from a cold start either)"
-ip netns exec bondify-client iperf3 -c 10.77.0.1 -p 5700 -u -b 20M -t 5 >/dev/null 2>&1 || true
+if ! timeout 20 ip netns exec bondify-client iperf3 -c 10.77.0.1 -p 5704 -u -b 20M -t 5 -J \
+	>"$ARTIFACTS/iperf-warm.json" 2>"$ARTIFACTS/iperf-warm.err"; then
+	log "WARNING: sub-gate A warm-up flow failed (measured flow still runs)"
+	iperf_error "$ARTIFACTS/iperf-warm.json" "$ARTIFACTS/iperf-warm.err"
+fi
+# Bounded wait (~10s) for the one-off warm-up server to finish its teardown and exit.
+for _ in $(seq 1 100); do
+	kill -0 "$WARM_PID" 2>/dev/null || break
+	sleep 0.1
+done
+kill "$WARM_PID" 2>/dev/null || true
+wait "$WARM_PID" 2>/dev/null || true
+WARM_PID=""
+
+ip netns exec bondify-relay iperf3 -s -B 10.77.0.1 -p 5700 >"$ARTIFACTS/iperf-server.log" 2>&1 &
+IPERF_PID=$!
+wait_listen bondify-relay 5700 || true
 
 log "sub-gate A: running the measured non-saturating UDP flow through the lossy path"
 if timeout 20 ip netns exec bondify-client iperf3 -c 10.77.0.1 -p 5700 -u -b 20M -t 8 -J \
@@ -130,7 +180,7 @@ sys.exit(0 if loss < 1.0 else 1)
 " && log "PASS: sub-gate A (${GOODPUT_LOSS}% < 1%)" || fail "sub-gate A: goodput loss ${GOODPUT_LOSS}% >= 1%"
 else
 	fail "sub-gate A: iperf3 UDP flow through the tunnel did not complete"
-	cat "$ARTIFACTS/iperf-a.err" >&2
+	iperf_error "$ARTIFACTS/iperf-a.json" "$ARTIFACTS/iperf-a.err"
 fi
 
 kill "$RELAY_PID" "$CLIENT_PID" "$IPERF_PID" 2>/dev/null || true
@@ -178,7 +228,7 @@ ip netns exec bondify-relay iptables -A INPUT -i v-rel-wan -p udp --dport 51820 
 
 ip netns exec bondify-relay iperf3 -s -B 10.77.0.1 -p 5702 >"$ARTIFACTS/iperf-server-ack.log" 2>&1 &
 IPERF_PID=$!
-sleep 1
+wait_listen bondify-relay 5702 || true
 
 log "sub-gate B: running measured UDP flow with FEC disabled"
 if timeout 20 ip netns exec bondify-client iperf3 -c 10.77.0.1 -p 5702 -u -b 20M -t 8 -J \
@@ -192,7 +242,7 @@ sys.exit(0 if loss < 1.0 else 1)
 " && log "PASS: sub-gate B (${ACK_LOSS}% < 1%)" || fail "sub-gate B: goodput loss ${ACK_LOSS}% >= 1%"
 else
 	fail "sub-gate B: iperf3 UDP flow through the tunnel did not complete"
-	cat "$ARTIFACTS/iperf-ack.err" >&2
+	iperf_error "$ARTIFACTS/iperf-ack.json" "$ARTIFACTS/iperf-ack.err"
 fi
 
 kill "$RELAY_PID" "$CLIENT_PID" "$IPERF_PID" 2>/dev/null || true
@@ -237,7 +287,7 @@ fi
 
 ip netns exec bondify-relay iperf3 -s -B 10.77.0.1 -p 5701 >"$ARTIFACTS/iperf-server-b.log" 2>&1 &
 IPERF_PID=$!
-sleep 1
+wait_listen bondify-relay 5701 || true
 
 log "sub-gate C: starting a 12s TCP transfer, killing path 1 (v-cli-wan1) 4s in"
 (
@@ -254,7 +304,7 @@ wait "$IPERF_CLIENT_PID" || true
 
 if [ ! -f "$ARTIFACTS/iperf-b.exit" ] || [ "$(cat "$ARTIFACTS/iperf-b.exit")" -ne 0 ]; then
 	fail "sub-gate C: TCP transfer did not complete after path 1 died"
-	cat "$ARTIFACTS/iperf-b.err" >&2 2>/dev/null || true
+	iperf_error "$ARTIFACTS/iperf-b.json" "$ARTIFACTS/iperf-b.err"
 else
 	RETRANSMITS=$(python3 -c "import json;d=json.load(open('$ARTIFACTS/iperf-b.json'));print(d['end']['sum_sent'].get('retransmits','n/a'))" 2>/dev/null || echo "n/a")
 	MBPS=$(python3 -c "import json;d=json.load(open('$ARTIFACTS/iperf-b.json'));print(d['end']['sum_received']['bits_per_second']/1e6)")
