@@ -58,6 +58,31 @@ class AndroidReleaseContractTest(unittest.TestCase):
         self.assertIn('release build must not explicitly disable minification', errors)
         self.assertIn('release build must enable minification', errors)
 
+    def test_minify_only_outside_release_block_fails(self):
+        # Moving minify + keep rules into the debug block must not satisfy the release contract.
+        release = contract.release_block(self.build)
+        self.assertIsNotNone(release)
+        moved = self.build.replace(release, '\n        ')
+        moved = moved.replace('buildTypes {', 'buildTypes {\n        debug {' + release + '}', 1)
+        errors = contract.validate(moved, self.rules)
+        self.assertIn('release build must enable minification', errors)
+
+    def test_commented_minify_does_not_count(self):
+        errors = contract.validate(
+            self.build.replace('isMinifyEnabled = true', '// isMinifyEnabled = true'), self.rules
+        )
+        self.assertIn('release build must enable minification', errors)
+
+    def test_missing_release_block_fails(self):
+        errors = contract.validate(self.build.replace('release {', 'staging {', 1), self.rules)
+        self.assertIn('buildTypes must declare a release { ... } block', errors)
+
+    def test_release_block_extraction(self):
+        release = contract.release_block(self.build)
+        self.assertIn('isMinifyEnabled = true', release)
+        self.assertIn('proguardFiles(', release)
+        self.assertNotIn('compileOptions', release)
+
 
 if __name__ == '__main__':
     unittest.main()

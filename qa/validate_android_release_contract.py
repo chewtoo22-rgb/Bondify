@@ -37,6 +37,27 @@ def validate_keep_rules(rules_text: str | None) -> list[str]:
     ]
 
 
+def block_body(text: str, header: str) -> str | None:
+    """Return the text between the braces of the first `<header> {` block, or None."""
+    match = re.search(r'(?<![\w.])' + re.escape(header) + r'\s*\{', text)
+    if not match:
+        return None
+    depth, start = 1, match.end()
+    for i in range(start, len(text)):
+        if text[i] == '{':
+            depth += 1
+        elif text[i] == '}':
+            depth -= 1
+            if depth == 0:
+                return text[start:i]
+    return None
+
+
+def release_block(text: str) -> str | None:
+    build_types = block_body(text, 'buildTypes')
+    return None if build_types is None else block_body(build_types, 'release')
+
+
 def validate(text: str, rules_text: str | None = None) -> list[str]:
     errors: list[str] = []
     for key, expected in REQUIRED.items():
@@ -57,13 +78,19 @@ def validate(text: str, rules_text: str | None = None) -> list[str]:
         errors.append('preBuild must depend on generateMobileAar')
     if 'ANDROID_NDK_HOME' not in text:
         errors.append('AAR generation must fail closed when ANDROID_NDK_HOME is absent')
-    if 'isMinifyEnabled = false' in text:
+    # Check the release block itself: minify enabled in another build type (or anywhere else
+    # in the file) must not satisfy the release contract.
+    release = release_block(text)
+    if release is None:
+        errors.append('buildTypes must declare a release { ... } block')
+        release = ''
+    if re.search(r'isMinifyEnabled\s*=\s*false', release):
         errors.append('release build must not explicitly disable minification')
-    if 'isMinifyEnabled = true' not in text:
+    if not re.search(r'^\s*isMinifyEnabled\s*=\s*true\s*$', release, re.MULTILINE):
         errors.append('release build must enable minification')
     else:
         # Minify without the gomobile keep rules is the failure mode this gate exists for.
-        if not PROGUARD_FILES.search(text):
+        if not PROGUARD_FILES.search(release):
             errors.append(
                 'minified release build must use proguardFiles(getDefaultProguardFile('
                 f'"proguard-android-optimize.txt"), "{RULES_FILE}")'
