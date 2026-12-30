@@ -75,7 +75,7 @@ func TestNormalizeRejectsAllDisabled(t *testing.T) {
 }
 
 func TestNormalizeRejectsMalformedIDs(t *testing.T) {
-	cases := []string{"", "   ", "wifi\nsecret", strings.Repeat("x", MaxInterfaceIDRunes+1)}
+	cases := []string{"", "   ", "wifi\nsecret", "wifi/primary", "wifi\\primary", ".", "..", strings.Repeat("x", MaxInterfaceIDRunes+1)}
 	for _, id := range cases {
 		_, err := Normalize(Config{SchemaVersion: SchemaVersion, Mode: ModeSpeed, Interfaces: []InterfacePreference{{ID: id, Enabled: true}}})
 		if err == nil {
