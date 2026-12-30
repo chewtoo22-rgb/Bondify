@@ -65,8 +65,9 @@ wait_listen() {
 	return 1
 }
 
-# iperf_error JSON ERR: print why an iperf3 -J run failed. With -J, iperf3 writes its error
-# into the JSON "error" field, not stderr, so printing stderr alone shows nothing.
+# iperf_error JSON [ERR]: print why an iperf3 -J run failed. With -J, iperf3 writes its error
+# into the JSON "error" field, not stderr, so printing stderr alone shows nothing. ERR (the
+# client's stderr) is printed too when given.
 iperf_error() {
 	python3 -c "import json,sys
 try:
@@ -74,7 +75,9 @@ try:
 except Exception as x:
     e='no parseable JSON (%s)' % x
 print('[phase4] iperf3 error:', e)" "$1" >&2 || true
-	cat "$2" >&2 2>/dev/null || true
+	if [ -n "${2:-}" ]; then
+		cat "$2" >&2 2>/dev/null || true
+	fi
 }
 
 # iperf_intervals JSON: on a sub-gate A loss-threshold failure, print the receiver's per-second
@@ -167,7 +170,11 @@ log "sub-gate A: warm-up flow so the adaptive loss estimate converges before mea
 if ! timeout 20 ip netns exec bondify-client iperf3 -c 10.77.0.1 -p 5704 -u -b 20M -t 5 -J \
 	>"$ARTIFACTS/iperf-warm.json" 2>"$ARTIFACTS/iperf-warm.err"; then
 	log "WARNING: sub-gate A warm-up flow failed (measured flow still runs)"
-	iperf_error "$ARTIFACTS/iperf-warm.json" "$ARTIFACTS/iperf-warm.err"
+	# JSON error only, not the warm-up's stderr: a warm-up killed by its timeout prints
+	# iperf3's "iperf_json_finish: pthread_mutex_lock" lines there, and ci.yml retries the
+	# whole phase 4 run when it sees those lines in the log. A harmless warm-up must not buy
+	# a genuine measured-flow failure a second attempt.
+	iperf_error "$ARTIFACTS/iperf-warm.json"
 fi
 # Bounded wait (~10s) for the one-off warm-up server to finish its teardown and exit.
 for _ in $(seq 1 100); do
