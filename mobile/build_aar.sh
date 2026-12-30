@@ -5,7 +5,7 @@
 # hand, but is kept standalone (rather than inlined into Gradle) so it can also be run
 # directly for local iteration without going through a full Gradle build.
 #
-# Requires: Go 1.25+ (matching go.mod's `go` directive, since gomobile bind is registered as
+# Requires: Go 1.26+ (matching go.mod's `go` directive, since gomobile bind is registered as
 # a tool dependency there), the Android SDK (ANDROID_HOME) with platform 34 and build-tools
 # installed, and the Android NDK (ANDROID_NDK_HOME) for gomobile's cgo cross-compilation.
 set -euo pipefail

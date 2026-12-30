@@ -102,6 +102,12 @@ func normalizeInterfaceID(raw string) (string, error) {
 		if unicode.IsControl(r) {
 			return "", fmt.Errorf("settings: interface ID contains control characters")
 		}
+		if r == '/' || r == '\\' {
+			return "", fmt.Errorf("settings: interface ID contains path separators")
+		}
+	}
+	if id == "." || id == ".." {
+		return "", fmt.Errorf("settings: interface ID is reserved")
 	}
 	return id, nil
 }
