@@ -77,8 +77,8 @@ print('[phase4] iperf3 error:', e)" "$1" >&2 || true
 	cat "$2" >&2 2>/dev/null || true
 }
 
-# iperf_intervals JSON: on a loss-threshold failure, print the receiver's per-second loss
-# (from --get-server-output) so CI logs show whether the loss was spread out or one burst.
+# iperf_intervals JSON: on a sub-gate A loss-threshold failure, print the receiver's per-second
+# loss (from --get-server-output) so CI logs show whether the loss was spread out or one burst.
 iperf_intervals() {
 	python3 -c "import json,sys
 d=json.load(open(sys.argv[1]))
@@ -242,10 +242,10 @@ ip netns exec bondify-relay iptables -A INPUT -i v-rel-wan -p udp --dport 51820 
 
 ip netns exec bondify-relay iperf3 -s -B 10.77.0.1 -p 5702 >"$ARTIFACTS/iperf-server-ack.log" 2>&1 &
 IPERF_PID=$!
-wait_listen bondify-relay 5702 || true
+sleep 1
 
 log "sub-gate B: running measured UDP flow with FEC disabled"
-if timeout 20 ip netns exec bondify-client iperf3 -c 10.77.0.1 -p 5702 -u -b 20M -t 8 -J --get-server-output \
+if timeout 20 ip netns exec bondify-client iperf3 -c 10.77.0.1 -p 5702 -u -b 20M -t 8 -J \
 	>"$ARTIFACTS/iperf-ack.json" 2>"$ARTIFACTS/iperf-ack.err"; then
 	ACK_LOSS=$(python3 -c "import json;d=json.load(open('$ARTIFACTS/iperf-ack.json'));print(d['end']['sum']['lost_percent'])")
 	log "sub-gate B: application-visible (post-retransmission) loss = ${ACK_LOSS}%"
@@ -253,7 +253,7 @@ if timeout 20 ip netns exec bondify-client iperf3 -c 10.77.0.1 -p 5702 -u -b 20M
 import sys
 loss = $ACK_LOSS
 sys.exit(0 if loss < 1.0 else 1)
-" && log "PASS: sub-gate B (${ACK_LOSS}% < 1%)" || { fail "sub-gate B: goodput loss ${ACK_LOSS}% >= 1%"; iperf_intervals "$ARTIFACTS/iperf-ack.json"; }
+" && log "PASS: sub-gate B (${ACK_LOSS}% < 1%)" || fail "sub-gate B: goodput loss ${ACK_LOSS}% >= 1%"
 else
 	fail "sub-gate B: iperf3 UDP flow through the tunnel did not complete"
 	iperf_error "$ARTIFACTS/iperf-ack.json" "$ARTIFACTS/iperf-ack.err"
@@ -301,7 +301,7 @@ fi
 
 ip netns exec bondify-relay iperf3 -s -B 10.77.0.1 -p 5701 >"$ARTIFACTS/iperf-server-b.log" 2>&1 &
 IPERF_PID=$!
-wait_listen bondify-relay 5701 || true
+sleep 1
 
 log "sub-gate C: starting a 12s TCP transfer, killing path 1 (v-cli-wan1) 4s in"
 (
