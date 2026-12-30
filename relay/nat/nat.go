@@ -14,11 +14,20 @@ import (
 	"regexp"
 )
 
-var validInterfaceName = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,15}$`)
+// Linux interface names are at most 15 bytes (IFNAMSIZ-1). The first character may not be
+// '-', so a name can never be read as an iptables option.
+var validInterfaceName = regexp.MustCompile(`^[A-Za-z0-9_.][A-Za-z0-9_.-]{0,14}$`)
 
 func validateInputs(tunnelCIDR, egressIface string) error {
-	if _, _, err := net.ParseCIDR(tunnelCIDR); err != nil {
+	_, network, err := net.ParseCIDR(tunnelCIDR)
+	if err != nil {
 		return fmt.Errorf("nat: invalid tunnel CIDR: %w", err)
+	}
+	// Masquerade drives iptables (IPv4 only) and EnableForwarding sets only the IPv4
+	// sysctl, so an IPv6 CIDR (including the ::ffff:a.b.c.d/n mapped form) is refused here
+	// rather than failing inside iptables.
+	if _, bits := network.Mask.Size(); bits != 32 || network.IP.To4() == nil {
+		return fmt.Errorf("nat: tunnel CIDR %q is not IPv4", tunnelCIDR)
 	}
 	if !validInterfaceName.MatchString(egressIface) || egressIface == "." || egressIface == ".." {
 		return fmt.Errorf("nat: invalid egress interface %q", egressIface)
