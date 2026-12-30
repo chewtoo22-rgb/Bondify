@@ -6,6 +6,18 @@ import re
 import sys
 from pathlib import Path
 
+RULES_FILE = 'proguard-rules.pro'
+# gomobile's JNI bridge looks these classes up by name from native code, so a minified
+# release build without them can be stripped/renamed by R8 and crash at runtime.
+REQUIRED_KEEP_RULES = {
+    'go.**': re.compile(r'^\s*-keep\s+class\s+go\.\*\*\s*\{\s*\*;\s*\}\s*$', re.MULTILINE),
+    'mobile.**': re.compile(r'^\s*-keep\s+class\s+mobile\.\*\*\s*\{\s*\*;\s*\}\s*$', re.MULTILINE),
+}
+PROGUARD_FILES = re.compile(
+    r'proguardFiles\(\s*getDefaultProguardFile\(\s*"proguard-android-optimize\.txt"\s*\)\s*,'
+    r'\s*"' + re.escape(RULES_FILE) + r'"\s*,?\s*\)'
+)
+
 REQUIRED = {
     'namespace': 'dev.bondify.app',
     'applicationId': 'dev.bondify.app',
@@ -15,7 +27,17 @@ REQUIRED = {
 }
 
 
-def validate(text: str) -> list[str]:
+def validate_keep_rules(rules_text: str | None) -> list[str]:
+    if rules_text is None:
+        return [f'minified release build needs {RULES_FILE} next to build.gradle.kts']
+    return [
+        f'{RULES_FILE} must keep gomobile bridge classes: -keep class {name} {{ *; }}'
+        for name, pattern in REQUIRED_KEEP_RULES.items()
+        if not pattern.search(rules_text)
+    ]
+
+
+def validate(text: str, rules_text: str | None = None) -> list[str]:
     errors: list[str] = []
     for key, expected in REQUIRED.items():
         if key in {'namespace', 'applicationId'}:
@@ -37,7 +59,24 @@ def validate(text: str) -> list[str]:
         errors.append('AAR generation must fail closed when ANDROID_NDK_HOME is absent')
     if 'isMinifyEnabled = false' in text:
         errors.append('release build must not explicitly disable minification')
+    if 'isMinifyEnabled = true' not in text:
+        errors.append('release build must enable minification')
+    else:
+        # Minify without the gomobile keep rules is the failure mode this gate exists for.
+        if not PROGUARD_FILES.search(text):
+            errors.append(
+                'minified release build must use proguardFiles(getDefaultProguardFile('
+                f'"proguard-android-optimize.txt"), "{RULES_FILE}")'
+            )
+        errors.extend(validate_keep_rules(rules_text))
     return errors
+
+
+def read_rules(build_file: Path) -> str | None:
+    rules = build_file.parent / RULES_FILE
+    if not rules.is_file() or rules.is_symlink():
+        return None
+    return rules.read_text(encoding='utf-8')
 
 
 def main(argv: list[str]) -> int:
@@ -48,7 +87,7 @@ def main(argv: list[str]) -> int:
     if not path.is_file() or path.is_symlink():
         print('build file must be a regular non-symlink file', file=sys.stderr)
         return 1
-    errors = validate(path.read_text(encoding='utf-8'))
+    errors = validate(path.read_text(encoding='utf-8'), read_rules(path))
     if errors:
         for error in errors:
             print(f'ERROR: {error}', file=sys.stderr)
