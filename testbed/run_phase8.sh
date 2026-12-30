@@ -12,11 +12,41 @@ FAIL=0
 log() { echo "[phase8] $*"; }
 fail() { echo "[phase8] FAIL: $*" >&2; FAIL=1; }
 
+# wait_listen NETNS PORT: wait (bounded, ~5s) until a TCP listener is bound on PORT inside
+# NETNS, so a client never races an iperf3 server that has not called listen() yet.
+wait_listen() {
+	local ns=$1 port=$2 i
+	for i in $(seq 1 50); do
+		if ip netns exec "$ns" ss -Hltn "sport = :$port" 2>/dev/null | grep -q .; then
+			return 0
+		fi
+		sleep 0.1
+	done
+	log "WARNING: no listener on port $port in $ns after 5s"
+	return 1
+}
+
+# iperf_error JSON [ERR]: print why an iperf3 -J run failed. With -J, iperf3 writes its error
+# into the JSON "error" field, not stderr, so printing stderr alone shows nothing. ERR (the
+# client's stderr) is printed too when given.
+iperf_error() {
+	python3 -c "import json,sys
+try:
+    e=json.load(open(sys.argv[1])).get('error')
+except Exception as x:
+    e='no parseable JSON (%s)' % x
+print('[phase8] iperf3 error:', e)" "$1" >&2 || true
+	if [ -n "${2:-}" ]; then
+		cat "$2" >&2 2>/dev/null || true
+	fi
+}
+
 cleanup() {
 	kill "${PROXY_PID:-}" 2>/dev/null || true
 	kill "${CLIENT_PID:-}" 2>/dev/null || true
 	kill "${RELAY_PID:-}" 2>/dev/null || true
 	kill "${IPERF_PID:-}" 2>/dev/null || true
+	kill "${IPERF_B_PID:-}" 2>/dev/null || true
 	sleep 1
 	bash "$TOPO" down || true
 }
@@ -53,9 +83,16 @@ if [ -z "$RELAY_PUB" ]; then
 	exit 1
 fi
 
+# Gates A and B use SEPARATE iperf3 servers (5800, 5801). With one shared server, gate B's
+# client connected right after gate A's client exited, while the server could still be tearing
+# down gate A's test, and got "the server is busy running a test" or a reset -- the same race
+# that made testbed/run_phase4.sh sub-gate A flaky.
 ip netns exec bondify-relay iperf3 -s -B 10.77.0.1 -p 5800 >/tmp/bondify-phase8-iperf-server.log 2>&1 &
 IPERF_PID=$!
-sleep 1
+ip netns exec bondify-relay iperf3 -s -B 10.77.0.1 -p 5801 >/tmp/bondify-phase8-iperf-server-b.log 2>&1 &
+IPERF_B_PID=$!
+wait_listen bondify-relay 5800 || true
+wait_listen bondify-relay 5801 || true
 
 # The proxy is deliberately in the host namespace for deterministic CI. Its
 # relay-facing socket is source-bound to path 1, so all path-1 ciphertext still
@@ -90,11 +127,11 @@ if timeout 20 ip netns exec bondify-client iperf3 -c 10.77.0.1 -p 5800 -t 10 -J 
 		|| fail "aggregate ${MBPS} Mbps did not exceed 80 Mbps"
 else
 	fail "aggregate iperf3 did not complete"
-	cat /tmp/bondify-phase8-aggregate.err || true
+	iperf_error /tmp/bondify-phase8-aggregate.json /tmp/bondify-phase8-aggregate.err
 fi
 
 log "gate B: explicit revoke mid-transfer must fall back without killing the flow"
-ip netns exec bondify-client iperf3 -c 10.77.0.1 -p 5800 -t 12 -J \
+ip netns exec bondify-client iperf3 -c 10.77.0.1 -p 5801 -t 12 -J \
 	>/tmp/bondify-phase8-revoke.json 2>/tmp/bondify-phase8-revoke.err &
 FLOW_PID=$!
 sleep 4
@@ -129,7 +166,7 @@ if timeout 20 tail --pid="$FLOW_PID" -f /dev/null; then
 		fi
 	else
 		fail "iperf3 flow failed after peer revoke"
-		cat /tmp/bondify-phase8-revoke.err || true
+		iperf_error /tmp/bondify-phase8-revoke.json /tmp/bondify-phase8-revoke.err
 	fi
 else
 	fail "iperf3 did not finish after peer revoke"
