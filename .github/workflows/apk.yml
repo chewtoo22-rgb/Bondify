@@ -56,6 +56,13 @@ jobs:
           grep -Fq 'android.permission.BIND_VPN_SERVICE' <<<"$manifest"
           grep -Fq 'android:exported="false"' <<<"$manifest"
           grep -Fq 'android.net.VpnService' <<<"$manifest"
+
+          # R8 must keep the gomobile JNI bridge (android/app/proguard-rules.pro): native code
+          # looks these classes up by name, so a stripped or renamed one crashes at runtime.
+          classes="$($ANALYZER dex packages --defined-only "$APK" | awk '$1 == "C" {print $NF}')"
+          for cls in go.Seq go.Universe mobile.Mobile mobile.Tunnel mobile.TunnelBuilder; do
+            grep -Fxq "$cls" <<<"$classes" || { echo "::error::release dex is missing $cls"; exit 1; }
+          done
       - name: Package CI APKs and checksums
         run: |
           set -euo pipefail

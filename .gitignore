@@ -9,3 +9,7 @@ android/local.properties
 android/**/build/
 android/.gradle/
 android/app/libs/
+
+# Python bytecode from running qa/*.py locally.
+__pycache__/
+*.pyc

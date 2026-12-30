@@ -1,0 +1,34 @@
+name: Bondify Android Release Contract
+
+on:
+  pull_request:
+    paths:
+      - 'android/app/build.gradle.kts'
+      - 'android/app/proguard-rules.pro'
+      - 'qa/validate_android_release_contract.py'
+      - 'qa/test_validate_android_release_contract.py'
+      - '.github/workflows/android-release-contract.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'android/app/build.gradle.kts'
+      - 'android/app/proguard-rules.pro'
+      - 'qa/validate_android_release_contract.py'
+      - 'qa/test_validate_android_release_contract.py'
+      - '.github/workflows/android-release-contract.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate Android release contract
+        run: python qa/validate_android_release_contract.py android/app/build.gradle.kts
+      - name: Validator unit tests
+        run: python -m unittest discover -s qa -p 'test_validate_android_release_contract.py' -v
